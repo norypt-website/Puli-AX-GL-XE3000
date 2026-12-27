@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- SMS messages were stored on flash, not in RAM, from the first boot after a firmware upgrade
+  until the next restart.
+
 ## 2.0.0
 
 ### Added

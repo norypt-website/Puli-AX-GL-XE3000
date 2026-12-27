@@ -126,6 +126,8 @@ apply_hostname() {
 cmd_apply() {
   if on ram_only; then apply_ram; fi
   if on ram_only && on ram_sms; then
+    # Gone after a firmware upgrade; the service would create it on flash later
+    if [ -x /etc/init.d/smstools3 ]; then mkdir -p "${SMS_DIR}"; fi
     ram_back "${SMS_DIR}" smstools3 "" exec
     # The SMS service runs a test script from this folder and stops if it cannot
     if grep -q " ${SMS_DIR} tmpfs [^ ]*noexec" /proc/mounts; then

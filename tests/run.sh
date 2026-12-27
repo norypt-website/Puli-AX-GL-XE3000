@@ -111,6 +111,12 @@ norypt purge sms > /dev/null
 check "purge sms" "$(norypt check | grep -c 'No old history')" 1
 check "purge leaves no mounts behind" "$(grep -c '/tmp/tmp' /proc/mounts)" 0
 check "purge keeps needed files" "$(cat /root/esim/ver)" 1.5
+# A firmware upgrade leaves no SMS folder; the SMS service creates it later in boot
+umount /etc/spool/sms; rm -rf /etc/spool/sms
+printf '#!/bin/sh\n' > /etc/init.d/smstools3; chmod 755 /etc/init.d/smstools3
+sh $P apply
+check "SMS in RAM on the first boot after an upgrade" "$(grep -c ' /etc/spool/sms tmpfs ' /proc/mounts)" 1
+rm -f /etc/init.d/smstools3
 uci delete norypt.settings.block_cloud; uci commit norypt; sh /etc/norypt/setup.sh
 check "upgrade adds missing settings" "$(uci get norypt.settings.block_cloud)" 1
 norypt config set no_syslog off >/dev/null; sleep 1
