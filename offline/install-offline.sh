@@ -1,173 +1,60 @@
 #!/bin/sh
-# NORYPT Privacy — Offline Installer
-# Usage: sh install-offline.sh  (run on the router via SSH after copying this folder)
-# Requires: this script and the deps/ folder to be in the same directory
-set -e
+# NORYPT Privacy — installer for a local copy of the project.
+# Run it on the router, from the full project folder:
+#   sh /tmp/Puli-AX-GL-XE3000/offline/install-offline.sh
+# It needs no internet access and installs no extra packages.
+set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-DEPS_DIR="${SCRIPT_DIR}/deps"
+SRC="$(cd "$(dirname "$0")/.." && pwd)/src"
+MODULES="common.sh detect_fw.sh luhn.sh random_mac.sh imei-random.sh mac-random.sh \
+wan-mac.sh log-wipe.sh cellular.sh run.sh setup.sh privacy.sh new-identity.sh"
 
-MODULES=/etc/norypt
-WWW=/www/norypt
-CGI=/www/cgi-bin
-
-echo "=== NORYPT Privacy Offline Installer v1.0.0 ==="
-
-if [ -f /etc/glversion ]; then
-  echo "Detected GL-iNet firmware v$(cat /etc/glversion)"
-else
-  echo "Detected vanilla OpenWrt"
-fi
-
-# ── 1. Install bundled dependencies ─────────────────────────────────────────
-
-echo ""
-echo "[1/5] Installing dependencies from bundled .ipk files..."
-
-if [ ! -d "${DEPS_DIR}" ]; then
-  echo "ERROR: deps/ folder not found at ${DEPS_DIR}"
-  echo "Make sure the deps/ folder is in the same directory as this script."
-  exit 1
-fi
-
-for pkgname in \
-  libubox20230523 \
-  libblobmsg-json20230523 \
-  libncurses6 \
-  libreadline8 \
-  wwan \
-  coreutils \
-  coreutils-shuf \
-  bash \
-  uqmi; do
-
-  # find the versioned .ipk in deps/ by package name prefix
-  filepath=$(ls "${DEPS_DIR}/${pkgname}_"*.ipk 2>/dev/null | head -1)
-  if [ -z "${filepath}" ] || [ ! -f "${filepath}" ]; then
-    echo "  WARNING: ${pkgname} not found in deps/ — skipping"
-    continue
-  fi
-
-  if opkg list-installed 2>/dev/null | grep -q "^${pkgname} "; then
-    echo "  already installed: ${pkgname}"
-  else
-    echo "  installing: ${pkgname}"
-    opkg install --force-reinstall "${filepath}" || echo "  WARNING: failed to install ${pkgname}"
-  fi
-done
-
-# ── 2. Install NORYPT modules and databases ──────────────────────────────────
-
-echo ""
-echo "[2/5] Installing NORYPT modules..."
-
-mkdir -p "${MODULES}" "${WWW}" "${CGI}"
-
-SRC="${SCRIPT_DIR}/../src"
-
-if [ ! -d "${SRC}" ]; then
-  echo "ERROR: src/ folder not found at ${SRC}"
-  echo "Make sure you copied the full project folder, not just the offline/ subfolder."
-  exit 1
-fi
-
-for f in detect_fw.sh luhn.sh random_mac.sh imei-random.sh \
-          mac-random.sh wan-mac.sh log-wipe.sh cellular.sh run.sh; do
-  echo "  ${MODULES}/${f}"
-  cp "${SRC}/modules/${f}" "${MODULES}/${f}"
-  chmod 755 "${MODULES}/${f}"
-done
-
-for f in tac.db oui-wifi.db oui-wan.db; do
-  echo "  ${MODULES}/${f}"
-  cp "${SRC}/db/${f}" "${MODULES}/${f}"
-  chmod 644 "${MODULES}/${f}"
-done
-
-# ── 3. Install service files ─────────────────────────────────────────────────
-
-echo ""
-echo "[3/5] Installing service files..."
-
-cp "${SRC}/init.d/norypt"          /etc/init.d/norypt
-chmod 755 /etc/init.d/norypt
-cp "${SRC}/uci-defaults/99-norypt" /etc/uci-defaults/99-norypt
-chmod 755 /etc/uci-defaults/99-norypt
-cp "${SRC}/bin/norypt"             /usr/bin/norypt
-chmod 755 /usr/bin/norypt
-cp "${SRC}/cgi-bin/norypt.cgi"     "${CGI}/norypt.cgi"
-chmod 755 "${CGI}/norypt.cgi"
-mkdir -p /etc/hotplug.d/iface
-cp "${SRC}/hotplug.d/99-norypt-wan" /etc/hotplug.d/iface/99-norypt-wan
-chmod 755 /etc/hotplug.d/iface/99-norypt-wan
-
-if [ ! -f /etc/config/norypt ]; then
-  cp "${SRC}/config/norypt" /etc/config/norypt
-  chmod 644 /etc/config/norypt
-fi
-
-# ── 4. Install web panel ─────────────────────────────────────────────────────
-
-echo ""
-echo "[4/5] Installing web panel..."
-
-for f in index.html style.css app.js; do
-  echo "  ${WWW}/${f}"
-  cp "${SRC}/www/${f}" "${WWW}/${f}"
-  chmod 644 "${WWW}/${f}"
-done
-
-# ── 5. Enable service + uhttpd redirect + sysupgrade ─────────────────────────
-
-echo ""
-echo "[5/5] Enabling service and configuring router..."
-
-/etc/init.d/norypt enable
-/etc/init.d/norypt start
-
-if uci show uhttpd >/dev/null 2>&1; then
-  # uhttpd (vanilla OpenWrt / older GL-iNet firmware)
-  if ! uci show uhttpd 2>/dev/null | grep -q "norypt_redirect"; then
-    uci add uhttpd redirect > /dev/null
-    uci set uhttpd.@redirect[-1].name='norypt_redirect'
-    uci set uhttpd.@redirect[-1].from='/norypt/'
-    uci set uhttpd.@redirect[-1].to='/cgi-bin/norypt.cgi?action=serve_index'
-    uci commit uhttpd
-  fi
-  /etc/init.d/uhttpd restart 2>/dev/null || true
-elif command -v nginx >/dev/null 2>&1; then
-  # GL-iNet firmware 4.x nginx — drop a server block include
-  mkdir -p /etc/nginx/gl-conf.d
-  cat > /etc/nginx/gl-conf.d/norypt.conf << 'NGINX_EOF'
-location = /norypt/ {
-    access_by_lua_file /usr/share/gl-ngx/oui-access.lua;
-    add_header X-Frame-Options DENY;
-    rewrite ^ /cgi-bin/norypt.cgi?action=serve_index? last;
+put() { # <source> <destination> <mode>
+  mkdir -p "$(dirname "$2")"
+  cp "${SRC}/$1" "$2.new"
+  chmod "$3" "$2.new"
+  mv "$2.new" "$2"
 }
-location /norypt/ {
-    root /www;
-    access_by_lua_file /usr/share/gl-ngx/oui-access.lua;
-    add_header X-Frame-Options DENY;
+
+main() {
+  if [ "$(id -u)" != 0 ] || ! command -v uci >/dev/null 2>&1; then
+    echo "ERROR: run this as root on the router." >&2; exit 1
+  fi
+  if [ ! -f "${SRC}/modules/run.sh" ]; then
+    echo "ERROR: ${SRC} is missing. Copy the full project folder, not just offline/." >&2; exit 1
+  fi
+
+  echo "=== NORYPT Privacy 2.0.0 ==="
+  for f in ${MODULES}; do put "modules/${f}" "/etc/norypt/${f}" 755; done
+  for f in tac.db oui-wifi.db oui-wan.db; do put "db/${f}" "/etc/norypt/${f}" 644; done
+  for f in index.html style.css app.js logo.png; do put "www/${f}" "/www/norypt/${f}" 644; done
+  put init.d/norypt /etc/init.d/norypt 755
+  put init.d/norypt-ram /etc/init.d/norypt-ram 755
+  put config/norypt /etc/norypt/defaults 644
+  put bin/norypt /usr/bin/norypt 755
+  put hotplug.d/99-norypt-wan /etc/hotplug.d/iface/99-norypt-wan 755
+  put cgi-bin/norypt.cgi /www/cgi-bin/norypt.cgi 755
+  if [ ! -f /etc/config/norypt ]; then put config/norypt /etc/config/norypt 644; fi
+
+  /etc/init.d/norypt enable
+  /etc/init.d/norypt-ram enable
+  sh /etc/norypt/setup.sh
+  /etc/init.d/norypt-ram start
+
+  ip=$(uci -q get network.lan.ipaddr || echo 192.168.8.1)
+  echo ""
+  echo "Installed. History is now kept in RAM only. Identifiers have not changed yet:"
+  echo "that happens at every boot, or now with 'norypt randomize'."
+  echo "Restart the router once to finish: the 3G block needs the modem to reconnect."
+  echo "Older history may still be on flash. See 'norypt check' and 'norypt purge'."
+  if [ "$(uci -q get norypt.settings.randomize_imei)" = 1 ]; then
+    echo ""
+    echo "IMEI changes are ON. If they are not clearly legal where you are, run:"
+    echo "  norypt config set randomize_imei off"
+  fi
+  echo ""
+  echo "Panel : http://${ip%%/*}/norypt/  (log in with the router admin password)"
+  echo "CLI   : norypt status"
 }
-NGINX_EOF
-  nginx -t && nginx -s reload 2>/dev/null || /etc/init.d/nginx restart 2>/dev/null || true
-fi
 
-if ! grep -q '/etc/norypt/' /etc/sysupgrade.conf 2>/dev/null; then
-  cat >> /etc/sysupgrade.conf << 'EOF'
-/etc/norypt/
-/etc/config/norypt
-/etc/init.d/norypt
-/etc/uci-defaults/99-norypt
-/etc/hotplug.d/iface/99-norypt-wan
-/usr/bin/norypt
-/www/cgi-bin/norypt.cgi
-/www/norypt/
-/etc/nginx/gl-conf.d/norypt.conf
-EOF
-fi
-
-echo ""
-echo "=== Done ==="
-echo "Panel : http://192.168.8.1/norypt/"
-echo "CLI   : norypt status"
+main "$@"

@@ -1,18 +1,20 @@
-#!/usr/bin/env bash
-# luhn.sh — Luhn check digit computation
-# Source this file to use luhn_digit()
-# Usage: check=$(luhn_digit "35394110123456")  -> returns "3"
+#!/bin/sh
+# luhn.sh — Luhn check digit. Source this file to use luhn_digit().
+# Usage: check=$(luhn_digit 49015420323751)  -> 8
 
 luhn_digit() {
-  local digits="$1"
-  local sum=0 len=${#digits} i d
-  for (( i=0; i<len; i++ )); do
-    d="${digits:${i}:1}"
-    if (( (len - i) % 2 == 0 )); then
+  local rest="$1" sum=0 double=1 d
+  while [ -n "${rest}" ]; do
+    d="${rest#"${rest%?}"}"
+    rest="${rest%?}"
+    if [ "${double}" = 1 ]; then
       d=$(( d * 2 ))
-      (( d > 9 )) && d=$(( d - 9 ))
+      if [ "${d}" -gt 9 ]; then d=$(( d - 9 )); fi
+      double=0
+    else
+      double=1
     fi
     sum=$(( sum + d ))
   done
-  echo $(( (10 - (sum % 10)) % 10 ))
+  echo $(( (10 - sum % 10) % 10 ))
 }

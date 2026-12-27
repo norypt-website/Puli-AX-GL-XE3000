@@ -1,45 +1,45 @@
-00:04:5A 3Com
-00:0A:F7 3Com
-00:17:CB Aquantia
-00:1B:21 Intel NIC
-00:1E:67 Intel NIC
-00:24:D7 Intel NIC
-68:05:CA Intel NIC
-A0:36:9F Intel NIC
-00:07:32 Cisco
-00:0B:BE Cisco
-00:1A:A0 Cisco
-00:24:13 Cisco
-2C:21:72 Cisco
-40:55:39 Cisco
-54:75:D0 Cisco
-70:DB:98 Cisco
-84:B8:02 Cisco
-A8:9D:21 Cisco
-BC:16:65 Cisco
-00:14:A4 D-Link
-00:1A:4D Gigabyte
-00:1A:92 ASUS NIC
-00:1E:8C ASUS NIC
-04:D4:C4 ASUS NIC
-2C:4D:54 ASUS NIC
-F8:32:E4 ASUS NIC
-00:22:68 D-Link
-00:E0:4C Realtek NIC
-00:26:18 Dell NIC
-18:66:DA Dell NIC
-14:18:77 Dell NIC
-B0:83:FE Dell NIC
-00:24:1D HP NIC
-3C:D9:2B HP NIC
-9C:B6:54 HP NIC
-EC:B1:D7 HP NIC
-00:04:AC IBM NIC
-00:09:6B IBM NIC
-00:11:25 Broadcom NIC
-00:16:CF Broadcom NIC
-00:17:EE Marvell NIC
-00:50:43 3Com NIC
-08:00:20 Sun Microsystems
-00:18:8B LSI
-00:00:E8 Accton
+00:04:5A The Linksys Group, Inc.
+00:0A:F7 Broadcom
+00:17:CB Juniper Networks
+00:1B:21 Intel Corporate
+00:1E:67 Intel Corporate
+00:24:D7 Intel Corporate
+68:05:CA Intel Corporate
+A0:36:9F Intel Corporate
+00:07:32 AAEON Technology Inc.
+00:0B:BE Cisco Systems, Inc
+00:1A:A0 Dell Inc.
+00:24:13 Cisco Systems, Inc
+2C:21:72 Juniper Networks
+40:55:39 Cisco Systems, Inc
+54:75:D0 Cisco Systems, Inc
+70:DB:98 Cisco Systems, Inc
+84:B8:02 Cisco Systems, Inc
+A8:9D:21 Cisco Systems, Inc
+BC:16:65 Cisco Systems, Inc
+00:14:A4 Hon Hai Precision Ind. Co.,Ltd.
+00:1A:4D GIGA-BYTE TECHNOLOGY CO.,LTD.
+00:1A:92 ASUSTek COMPUTER INC.
+00:1E:8C ASUSTek COMPUTER INC.
+04:D4:C4 ASUSTek COMPUTER INC.
+2C:4D:54 ASUSTek COMPUTER INC.
+F8:32:E4 ASUSTek COMPUTER INC.
+00:22:68 Hon Hai Precision Ind. Co.,Ltd.
+00:E0:4C REALTEK SEMICONDUCTOR CORP.
+00:26:18 ASUSTek COMPUTER INC.
+18:66:DA Dell Inc.
+14:18:77 Dell Inc.
+B0:83:FE Dell Inc.
+00:24:1D GIGA-BYTE TECHNOLOGY CO.,LTD.
+3C:D9:2B Hewlett Packard
+9C:B6:54 Hewlett Packard
+EC:B1:D7 Hewlett Packard
+00:04:AC IBM Corp
+00:09:6B IBM Corp
+00:11:25 IBM Corp
+00:16:CF Hon Hai Precision Ind. Co.,Ltd.
+00:17:EE Commscope
+00:50:43 MARVELL SEMICONDUCTOR, INC.
+08:00:20 Oracle Corporation
+00:18:8B Dell Inc.
+00:00:E8 ACCTON TECHNOLOGY CORP.

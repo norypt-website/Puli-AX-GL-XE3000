@@ -3,92 +3,135 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="norypt-token" content="__CSRF_TOKEN__">
+<meta name="color-scheme" content="dark">
 <title>NORYPT Privacy</title>
+<link rel="icon" href="/norypt/logo.png">
 <link rel="stylesheet" href="/norypt/style.css">
 </head>
 <body>
 <header>
-  <h1>NORYPT PRIVACY</h1>
-  <span id="cellular-status"><span class="dot dot-r"></span>Loading...</span>
+  <img src="/norypt/logo.png" alt="" width="36" height="36">
+  <h1>NORYPT <span>Privacy</span></h1>
+  <span id="cellular-status"></span>
+  <button class="btn btn-quiet" id="logout" hidden>Log out</button>
 </header>
-<main>
-  <div class="card">
-    <div class="card-header">
-      Current Identities
-      <button class="btn btn-p" data-action="randomize">&#8635; Randomize All</button>
-    </div>
-    <div class="card-body">
-      <div class="id-row"><span class="id-label">IMEI</span><span class="id-value" id="val-imei">Loading...</span></div>
-      <div class="id-row"><span class="id-label">BSSID 2G</span><span class="id-value" id="val-bssid-2g">&#8212;</span></div>
-      <div class="id-row"><span class="id-label">BSSID 5G</span><span class="id-value" id="val-bssid-5g">&#8212;</span></div>
-      <div class="id-row"><span class="id-label">WAN MAC</span><span class="id-value" id="val-wan-mac">&#8212;</span></div>
-    </div>
-  </div>
+<div id="message" class="message" role="alert" hidden></div>
 
-  <div class="card">
-    <div class="card-header">Feature Toggles</div>
-    <div class="card-body"><div class="toggles">
-      <div class="toggle-row"><span>IMEI Randomization</span><label class="switch"><input type="checkbox" data-cfg="randomize_imei" checked><span class="slider"></span></label></div>
-      <div class="toggle-row"><span>BSSID Randomization</span><label class="switch"><input type="checkbox" data-cfg="randomize_bssid" checked><span class="slider"></span></label></div>
-      <div class="toggle-row"><span>WAN MAC Randomization</span><label class="switch"><input type="checkbox" data-cfg="randomize_wan" checked><span class="slider"></span></label></div>
-      <div class="toggle-row"><span>Log Wipe on Boot</span><label class="switch"><input type="checkbox" data-cfg="wipe_logs" checked><span class="slider"></span></label></div>
-      <div class="toggle-row"><span>Run on Every Boot</span><label class="switch"><input type="checkbox" data-cfg="on_boot" checked><span class="slider"></span></label></div>
-    </div></div>
-  </div>
+<main id="login" hidden>
+  <form class="card login" id="login-form">
+    <h2>Log in</h2>
+    <label for="password">Router admin password</label>
+    <input type="password" id="password" autocomplete="current-password" maxlength="256" required>
+    <button class="btn btn-p" type="submit">Log in</button>
+  </form>
+</main>
 
-  <div class="card">
-    <div class="card-header">IMEI Selection</div>
-    <div class="card-body">
-      <div class="select-row">
-        <label for="sel-brand">Brand</label>
-        <select id="sel-brand" data-cfg-select="imei_brand">
-          <option value="all">All brands (mixed)</option>
+<main id="panel" hidden>
+  <section class="card hero" id="hero">
+    <div>
+      <h2 id="hero-title">Checking protection…</h2>
+      <p id="hero-text"></p>
+    </div>
+    <button class="btn btn-p" id="new-identity">New identity</button>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Identity</h2>
+      <button class="btn" data-action="randomize">Randomize all</button>
+    </div>
+    <dl>
+      <div><dt>Modem IMEI</dt><dd id="val-imei">—</dd><dd><button class="btn btn-quiet" data-action="randomize_imei">Change</button></dd></div>
+      <div><dt>Wi-Fi 2.4 GHz</dt><dd id="val-bssid-2g">—</dd><dd><button class="btn btn-quiet" data-action="randomize_mac">Change both</button></dd></div>
+      <div><dt>Wi-Fi 5 GHz</dt><dd id="val-bssid-5g">—</dd><dd></dd></div>
+      <div><dt>WAN port</dt><dd id="val-wan-mac">—</dd><dd><button class="btn btn-quiet" data-action="randomize_wan">Change</button></dd></div>
+    </dl>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Protection</h2>
+      <button class="btn btn-quiet" id="recheck">Check again</button>
+    </div>
+    <ul id="checks"></ul>
+    <div class="row" id="purge-row" hidden>
+      <button class="btn" id="purge">Delete old history</button>
+      <label class="inline"><input type="checkbox" id="purge-sms"> and SMS messages</label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>At every boot</h2>
+    <div class="toggles">
+      <label>New IMEI<input type="checkbox" role="switch" data-cfg="randomize_imei"></label>
+      <label>New Wi-Fi addresses<input type="checkbox" role="switch" data-cfg="randomize_bssid"></label>
+      <label>New WAN address<input type="checkbox" role="switch" data-cfg="randomize_wan"></label>
+      <label>Run at boot<input type="checkbox" role="switch" data-cfg="on_boot"></label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>No history</h2>
+    <div class="toggles">
+      <label>Keep device history in RAM only<input type="checkbox" role="switch" data-cfg="ram_only"></label>
+      <label>Keep SMS in RAM only<input type="checkbox" role="switch" data-cfg="ram_sms"></label>
+      <label>System log off<input type="checkbox" role="switch" data-cfg="no_syslog"></label>
+      <label>Hide hostname from networks<input type="checkbox" role="switch" data-cfg="hide_hostname"></label>
+      <label>Block vendor cloud access<input type="checkbox" role="switch" data-cfg="block_cloud"></label>
+      <label>Block eSIM app<input type="checkbox" role="switch" data-cfg="block_esim"></label>
+      <label>Allow 4G and 5G only<input type="checkbox" role="switch" data-cfg="block_3g"></label>
+      <label>Clear DHCP leases with logs<input type="checkbox" role="switch" data-cfg="wipe_dhcp"></label>
+      <label>Clear logs on every run<input type="checkbox" role="switch" data-cfg="wipe_logs"></label>
+    </div>
+    <p class="note">Turning RAM storage off takes effect at the next restart.</p>
+    <div class="row"><button class="btn" data-action="wipe_logs">Clear logs now</button></div>
+  </section>
+
+  <section class="card">
+    <h2>IMEI options</h2>
+    <div class="selects">
+      <label>Brand
+        <select data-cfg-select="imei_brand">
+          <option value="all">All brands</option>
           <option value="apple">Apple</option>
           <option value="samsung">Samsung</option>
           <option value="xiaomi">Xiaomi</option>
           <option value="motorola">Motorola</option>
-        </select>
-      </div>
-      <div class="select-row">
-        <label for="sel-region">Region</label>
-        <select id="sel-region" data-cfg-select="imei_region">
-          <option value="auto">Auto (from SIM IMSI MCC)</option>
+        </select></label>
+      <label>Region
+        <select data-cfg-select="imei_region">
+          <option value="auto">Automatic, from the SIM</option>
           <option value="eu">Europe</option>
           <option value="na">North America</option>
-          <option value="asia">Asia / Oceania</option>
+          <option value="asia">Asia and Oceania</option>
           <option value="latam">Latin America</option>
-          <option value="global">Global pool only</option>
-        </select>
-      </div>
-      <div class="select-row">
-        <label for="sel-default-region">Fallback region</label>
-        <select id="sel-default-region" data-cfg-select="imei_default_region">
+          <option value="global">Global only</option>
+        </select></label>
+      <label>If automatic fails
+        <select data-cfg-select="imei_default_region">
           <option value="eu">Europe</option>
           <option value="na">North America</option>
-          <option value="asia">Asia / Oceania</option>
+          <option value="asia">Asia and Oceania</option>
           <option value="latam">Latin America</option>
-          <option value="global">Global</option>
-        </select>
-      </div>
+          <option value="global">Global only</option>
+        </select></label>
     </div>
-  </div>
+  </section>
 
-  <div class="card">
-    <div class="card-header">Manual Controls</div>
-    <div class="card-body controls">
-      <button class="btn" data-action="randomize_imei">&#8635; IMEI</button>
-      <button class="btn" data-action="randomize_mac">&#8635; BSSIDs</button>
-      <button class="btn" data-action="randomize_wan">&#8635; WAN MAC</button>
-      <button class="btn" data-action="wipe_logs">&#x1F9F9; Wipe Logs</button>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-header">Last 10 Events</div>
-    <div class="card-body" id="history-list"><p class="muted">Loading...</p></div>
-  </div>
+  <section class="card">
+    <h2>Since the last restart</h2>
+    <div id="history-list"></div>
+  </section>
 </main>
+
+<dialog id="confirm">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text"></p>
+  <div class="row">
+    <button class="btn" id="confirm-no">Cancel</button>
+    <button class="btn btn-p" id="confirm-yes"></button>
+  </div>
+</dialog>
 <script src="/norypt/app.js"></script>
 </body>
 </html>

@@ -1,35 +1,26 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+# cellular.sh — reconnect the cellular interface and wait for an address.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "${HERE}/common.sh"
+. "${HERE}/detect_fw.sh"
 
-IF_WWAN="${IF_WWAN:-wwan0}"
-CELLULAR_TIMEOUT="${CELLULAR_TIMEOUT:-60}"
+if [ -z "${NET_WWAN}" ]; then
+  norypt_log "cellular: no cellular interface configured"
+  exit 1
+fi
+ifdown "${NET_WWAN}"
+sleep 2
+ifup "${NET_WWAN}" || exit 1
 
-_log() { logger -t norypt "cellular: $*" 2>/dev/null || echo "norypt cellular: $*" >&2; }
-
-_wait_for_ip() {
-  local elapsed=0
-  while [[ "${elapsed}" -lt "${CELLULAR_TIMEOUT}" ]]; do
-    if ip addr show "${IF_WWAN}" 2>/dev/null | grep -q 'inet '; then
-      _log "IP assigned on ${IF_WWAN}"
-      return 0
-    fi
-    sleep 1
-    elapsed=$(( elapsed + 1 ))
-  done
-  _log "timeout waiting for IP on ${IF_WWAN} after ${CELLULAR_TIMEOUT}s"
-  return 1
-}
-
-main() {
-  _log "reconnecting cellular"
-  # ifdown may return non-zero if interface is already down — tolerate it
-  ifdown wwan 2>/dev/null || true
-  if [[ -z "${NORYPT_TEST:-}" ]]; then sleep 2; fi
-  ifup wwan
-  if [[ -z "${NORYPT_TEST:-}" ]]; then
-    _wait_for_ip || true
+left=$(norypt_cfg cellular_timeout)
+while [ "${left}" -gt 0 ]; do
+  dev="${IF_WWAN:-$(_first_if rmnet_mhi0 wwan0 wwan1)}"
+  if [ -n "${dev}" ] && ip addr show "${dev}" 2>/dev/null | grep -q 'inet6\{0,1\} '; then
+    norypt_log "cellular: reconnected"
+    exit 0
   fi
-  _log "cellular reconnect complete"
-}
-
-main "$@"
+  sleep 1
+  left=$(( left - 1 ))
+done
+norypt_log "cellular: no address before the timeout"
+exit 1

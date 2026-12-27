@@ -1,17 +1,29 @@
 #!/bin/sh
-# Re-apply randomized WAN MAC whenever the WAN interface comes up.
-# netifd / GL-iNet daemons can reset the kernel MAC on interface restart;
-# this hotplug script ensures the stored random MAC is always re-applied.
+[ "${ACTION:-}" = "ifup" ] || exit 0
+[ "$(uci -q get norypt.settings.enabled)" = 1 ] || exit 0
 
-[ "${ACTION}" = "ifup" ] || exit 0
-[ "${INTERFACE}" = "wan" ] || exit 0
+# GL.iNet sets the modem back to "any network" at the start of every cellular
+# connection, so the 3G block is applied again after each one. The connection
+# stays up; data pauses for some seconds.
+case "$(uci -q get "network.${INTERFACE}.proto")" in
+  qcm|qmi|mbim|ncm|3g|modemmanager|quectel)
+    [ "$(uci -q get norypt.settings.block_3g)" = 1 ] || exit 0
+    sh /etc/norypt/privacy.sh modem </dev/null >/dev/null 2>&1 &
+    exit 0 ;;
+  *) ;;
+esac
 
-STORED=$(uci -q get network.wan.macaddr 2>/dev/null)
-[ -n "${STORED}" ] || exit 0
+# netifd applies network.wan.macaddr itself. This is a safety net for firmware
+# daemons that reset the address when WAN comes up.
+[ "${INTERFACE:-}" = "wan" ] || exit 0
+[ "$(uci -q get norypt.settings.randomize_wan)" = 1 ] || exit 0
 
-DEV=$(uci -q get network.wan.device 2>/dev/null \
-      || uci -q get network.wan.ifname 2>/dev/null \
-      || echo "eth0")
+want=$(uci -q get network.wan.macaddr | tr 'A-F' 'a-f')
+dev=$(uci -q get network.wan.device || uci -q get network.wan.ifname || echo eth0)
+have=$(cat "/sys/class/net/${dev}/address" 2>/dev/null)
+[ -n "${want}" ] && [ -n "${have}" ] && [ "${want}" != "${have}" ] || exit 0
 
-ip link set dev "${DEV}" address "${STORED}" 2>/dev/null || true
-logger -t norypt "wan hotplug: re-applied MAC ${STORED} on ${DEV}"
+ip link set dev "${dev}" address "${want}" 2>/dev/null || exit 0
+# The lease was obtained with the other address: ask for a new one
+ubus call network.interface.wan renew 2>/dev/null
+logger -t norypt "wan: address re-applied"

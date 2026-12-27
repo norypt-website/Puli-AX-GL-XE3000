@@ -1,35 +1,34 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+# wan-mac.sh [--boot] — new MAC for the WAN port.
+# --boot: runs before netifd, which then brings WAN up with the new address.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "${HERE}/common.sh"
+. "${HERE}/random_mac.sh"
+. "${HERE}/detect_fw.sh"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=/dev/null
-source "${SCRIPT_DIR}/random_mac.sh"
+mac=$(random_mac_from_db "${WAN_DB:-${HERE}/oui-wan.db}") || exit 1
 
-WAN_DB="${WAN_DB:-${SCRIPT_DIR}/oui-wan.db}"
-IF_WAN="${IF_WAN:-eth0}"
-BOOT_MODE=0
-[[ "${1:-}" = "--boot" ]] && BOOT_MODE=1
-
-_log() { logger -t norypt "wan: $*" 2>/dev/null || echo "norypt wan: $*" >&2; }
-
-main() {
-  local mac
-  mac=$(random_mac_from_db "${WAN_DB}")
-
-  ip link set dev "${IF_WAN}" down
-  ip link set dev "${IF_WAN}" address "${mac}"
-  ip link set dev "${IF_WAN}" up
-  uci set "network.wan.macaddr=${mac}"
-  uci commit network
-
-  # Boot: network daemon brings eth0 up after init — no restart needed.
-  # Runtime: restart WAN only — full network restart would drop wwan0.
-  if [[ "${BOOT_MODE}" -eq 0 ]]; then
-    ifdown wan 2>/dev/null || true
-    ifup wan
+if ! uci -q get network.wan >/dev/null; then
+  norypt_log "wan: no wan interface configured"
+  exit 1
+fi
+uci set "network.wan.macaddr=${mac}" || exit 1
+# If the port has its own device section, netifd takes the address from there
+# and ignores the one above. GL.iNet firmware ships one with the factory MAC.
+for s in $(uci -q show network | sed -n "s/^network\.\([^=]*\)\.name='${IF_WAN}'\$/\1/p"); do
+  if [ "$(uci -q get "network.${s}")" = device ]; then
+    uci set "network.${s}.macaddr=${mac}" || exit 1
   fi
+done
+uci commit network || exit 1
 
-  _log "eth0=${mac} (boot=${BOOT_MODE})"
-}
-
-main "$@"
+if [ "${1:-}" != "--boot" ]; then
+  # Only WAN is restarted; a full network restart would drop cellular too
+  ubus call network reload
+  ifdown wan
+  ip link set dev "${IF_WAN}" down 2>/dev/null
+  ip link set dev "${IF_WAN}" address "${mac}" 2>/dev/null
+  ip link set dev "${IF_WAN}" up 2>/dev/null
+  ifup wan || { norypt_log "wan: restart failed"; exit 1; }
+fi
+norypt_log "wan: address changed"

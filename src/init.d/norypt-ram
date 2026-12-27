@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Runs before every service that keeps history, so their first write already
+# goes to RAM. Two digits on purpose: rc.d is sorted by name.
+# shellcheck disable=SC2034
+START=09
+
+start() {
+  . /etc/norypt/common.sh
+  [ "$(norypt_cfg enabled)" = 1 ] || return 0
+  sh /etc/norypt/privacy.sh apply
+}

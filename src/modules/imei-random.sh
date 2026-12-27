@@ -1,226 +1,142 @@
-#!/usr/bin/env bash
-# imei-random.sh — region- and brand-aware IMEI randomization.
+#!/bin/sh
+# imei-random.sh [--boot] — write a new IMEI to the router's own modem.
 #
-# Pulls TACs from a curated database (src/db/tac.db), selects one
-# matching the SIM's region (derived from IMSI MCC) and the
-# user-configured brand, generates a non-degenerate 6-digit serial,
-# computes the Luhn check digit, and writes the IMEI to the modem
-# via AT+EGMR=1,7,"<imei>".
-#
-# Config keys read from /etc/config/norypt.settings:
-#   imei_brand           apple | samsung | xiaomi | motorola | all   (default: all)
-#   imei_region          eu | na | asia | latam | global | auto      (default: auto)
-#   imei_default_region  fallback when MCC unknown                   (default: eu)
-set -euo pipefail
+# Picks a TAC from tac.db by brand and region, adds a random serial and the
+# Luhn check digit, writes it, and reads it back. Prints the new IMEI.
+# --boot: wait longer for the modem to appear, then let it settle.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "${HERE}/common.sh"
+. "${HERE}/luhn.sh"
+. "${HERE}/detect_fw.sh"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=/dev/null
-source "${SCRIPT_DIR}/luhn.sh"
+TAC_DB="${TAC_DB:-${HERE}/tac.db}"
+BOOT=0
+[ "${1:-}" = "--boot" ] && BOOT=1
 
-TAC_DB="${TAC_DB:-${SCRIPT_DIR}/tac.db}"
-MODEM_PORT="${MODEM_PORT:-}"
-AT_RETRIES=3
-MODEM_WAIT=15
-
-_log() { logger -t norypt "imei: $*" 2>/dev/null || echo "norypt imei: $*" >&2; }
-
-_cfg() { uci -q get "norypt.settings.$1" 2>/dev/null || echo ""; }
+# On GL.iNet firmware the AT port belongs to a daemon reachable over ubus
+_have_ubus_at() { ubus list AT >/dev/null 2>&1; }
 
 _wait_for_modem() {
-  [[ -n "${NORYPT_TEST:-}" ]] && return 0
-  ubus list AT >/dev/null 2>&1 && return 0
-  for _ in $(seq 1 "${MODEM_WAIT}"); do
-    [[ -e "${MODEM_PORT}" ]] && return 0
+  local left=15
+  [ "${BOOT}" = 1 ] && left=120
+  while [ "${left}" -gt 0 ]; do
+    _have_ubus_at && return 0
+    # Without GL.iNet's daemon the port is ours to use directly
+    if [ "${FW_VERSION}" = vanilla ]; then
+      MODEM_PORT="${MODEM_PORT_OVERRIDE:-$(_modem_port)}"
+      [ -n "${MODEM_PORT}" ] && return 0
+    fi
     sleep 1
+    left=$(( left - 1 ))
   done
-  _log "modem not accessible after ${MODEM_WAIT}s — skipping IMEI"
-  return 1
+  # Older GL.iNet firmware without that daemon: fall back to the port
+  MODEM_PORT="${MODEM_PORT_OVERRIDE:-$(_modem_port)}"
+  [ -n "${MODEM_PORT}" ]
 }
 
-# Send an AT command. Returns the modem reply on stdout.
+# _at <command without the AT prefix> — prints the modem's reply
 _at() {
-  local cmd="$1"
-  if command -v send_at >/dev/null 2>&1; then
-    send_at "${MODEM_PORT}" "${cmd}"
-  elif ubus list AT >/dev/null 2>&1; then
-    local escaped="${cmd//\"/\\\"}"
-    ubus call AT get_result "{\"cmd\":\"AT${escaped}\",\"timeout\":5000}" 2>/dev/null
-  else
-    stty -F "${MODEM_PORT}" 115200 raw -echo 2>/dev/null || true
-    exec 3<>"${MODEM_PORT}"
-    timeout 1 head -c 512 <&3 2>/dev/null || true
-    printf 'AT%s\r' "${cmd}" >&3
-    sleep 0.4
-    timeout 1 head -c 256 <&3 2>/dev/null || true
-    exec 3>&-
+  local out pid left=5
+  if _have_ubus_at; then
+    ubus call AT get_result \
+      "{\"cmd\":\"AT$(printf '%s' "$1" | sed 's/"/\\"/g')\",\"timeout\":5000}" 2>/dev/null
+    return
   fi
+  [ -n "${MODEM_PORT}" ] || return 1
+  out=$(mktemp) || return 1
+  command -v stty >/dev/null 2>&1 && stty -F "${MODEM_PORT}" 115200 raw -echo 2>/dev/null
+  if ! { exec 3<>"${MODEM_PORT}"; } 2>/dev/null; then rm -f "${out}"; return 1; fi
+  cat <&3 > "${out}" &
+  pid=$!
+  printf 'AT%s\r' "$1" >&3
+  while [ "${left}" -gt 0 ]; do
+    sleep 1
+    grep -qE '^(OK|ERROR|\+CM[ES] ERROR)' "${out}" && break
+    left=$(( left - 1 ))
+  done
+  kill "${pid}" 2>/dev/null
+  wait "${pid}" 2>/dev/null
+  exec 3>&-
+  cat "${out}"
+  rm -f "${out}"
 }
 
-# Read IMSI from the SIM (works in flight mode — no radio attach needed).
-_read_imsi() {
-  [[ -n "${MOCK_IMSI:-}" ]] && { echo "${MOCK_IMSI}"; return 0; }
-  _at '+CIMI' 2>/dev/null | grep -oE '[0-9]{15}' | head -1
-}
-
-# MCC -> region. Mirrors mcc_to_region() in the upstream Python source.
-# Empty output = MCC unknown / unmapped (caller falls back).
 _mcc_to_region() {
-  local mcc="$1"
-  [[ "${mcc}" =~ ^[0-9]{3}$ ]] || return 0
-  local n=$(( 10#${mcc} ))
-  if (( n >= 200 && n <= 299 )); then echo "eu"; return; fi
-  case "${n}" in
-    302|308|334) echo "na"; return ;;
-    310|311|312|313|314|315|316) echo "na"; return ;;
-    338|340|342|344|346|348|350|352|354|356|358|360|362|363|364|365|366|368|370|372|374|376)
-      echo "na"; return ;;
-    706|708|710|712|714|716|722|724|725|730|732|734|736|738|740|744|746|748)
-      echo "latam"; return ;;
+  case "$1" in
+    2[0-9][0-9]) echo eu ;;
+    302|308|31[0-6]|33[048]|34[02468]|35[02468]|36[02-68]|37[0246]) echo na ;;
+    70[68]|71[0246]|72[245]|73[02468]|74[0468]) echo latam ;;
+    [45][0-9][0-9]) echo asia ;;
+    *) ;;
   esac
-  if (( n >= 400 && n <= 599 )); then echo "asia"; return; fi
-  # Unknown MCC — caller uses default_region
-}
-
-# Filter the TAC database by brand + region. Always unions with 'global'
-# so every brand has a non-empty pool even in regions with no specific
-# launches.
-_tac_pool() {
-  local brand="$1" region="$2"
-  awk -v B="${brand}" -v R="${region}" '
-    /^#|^$/ { next }
-    NF < 3 { next }
-    {
-      tac=$1; b=$2; r=$3
-      if (B != "all" && b != B) next
-      if (r == R || r == "global") print tac
-    }
-  ' "${TAC_DB}"
-}
-
-# Reject degenerate 6-digit serials (all-zero / repeating, strict
-# ascending or descending, palindromes). Operator fraud heuristics
-# flag these regardless of CEIR status.
-_is_degenerate_serial() {
-  local s="$1" i prev cur asc=1 desc=1
-  # all same digit
-  if [[ "${s}" =~ ^(.)\1{5}$ ]]; then return 0; fi
-  # palindrome
-  local rev="" len=${#s}
-  for (( i=len-1; i>=0; i-- )); do rev+="${s:${i}:1}"; done
-  [[ "${s}" = "${rev}" ]] && return 0
-  # strict +1 / -1 runs
-  prev="${s:0:1}"
-  for (( i=1; i<len; i++ )); do
-    cur="${s:${i}:1}"
-    (( cur == prev + 1 )) || asc=0
-    (( cur == prev - 1 )) || desc=0
-    prev="${cur}"
-  done
-  (( asc || desc )) && return 0
-  return 1
-}
-
-_random_serial() {
-  # /proc/sys/kernel/random/uuid yields 32 hex chars; tr to digits and
-  # take 6. If we run out, loop until we get 6 digits.
-  local digits=""
-  while [[ ${#digits} -lt 6 ]]; do
-    digits+="$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -dc '0-9')"
-  done
-  echo "${digits:0:6}"
-}
-
-_pick_tac() {
-  local pool="$1" count
-  count=$(echo "${pool}" | wc -l)
-  echo "${pool}" | shuf -n1
 }
 
 _resolve_region() {
-  local cfg_region cfg_default imsi mcc derived
-  cfg_region=$(_cfg imei_region)
-  cfg_default=$(_cfg imei_default_region)
-  [[ -z "${cfg_default}" ]] && cfg_default="eu"
-
-  if [[ -n "${cfg_region}" ]] && [[ "${cfg_region}" != "auto" ]]; then
-    echo "${cfg_region}"; return
+  local region
+  region=$(norypt_cfg imei_region)
+  if [ "${region}" = auto ]; then
+    region=$(_mcc_to_region "$(_at '+CIMI' | grep -oE '[0-9]{14,15}' | head -n 1 | cut -c1-3)")
   fi
-
-  imsi=$(_read_imsi)
-  if [[ -n "${imsi}" ]] && [[ ${#imsi} -ge 6 ]]; then
-    mcc="${imsi:0:3}"
-    derived=$(_mcc_to_region "${mcc}")
-    if [[ -n "${derived}" ]]; then
-      _log "region=${derived} (from IMSI MCC ${mcc})"
-      echo "${derived}"; return
-    fi
-    _log "region=${cfg_default} (MCC ${mcc} unmapped)"
-  else
-    _log "region=${cfg_default} (no IMSI)"
-  fi
-  echo "${cfg_default}"
+  echo "${region:-$(norypt_cfg imei_default_region)}"
 }
 
-_resolve_brand() {
-  local cfg_brand
-  cfg_brand=$(_cfg imei_brand)
-  case "${cfg_brand}" in
-    apple|samsung|xiaomi|motorola) echo "${cfg_brand}" ;;
-    *) echo "all" ;;
+# TACs for a brand and region; 'global' entries match every region
+_tac_pool() {
+  awk -v B="$1" -v R="$2" '
+    /^#/ || NF < 3 { next }
+    (B == "all" || $2 == B) && ($3 == R || $3 == "global") { print $1 }
+  ' "${TAC_DB}"
+}
+
+# Reject placeholder-looking serials: palindromes (which covers repeated
+# digits) and straight runs
+_is_degenerate_serial() {
+  case "$1" in
+    012345|123456|234567|345678|456789) return 0 ;;
+    543210|654321|765432|876543|987654) return 0 ;;
+    *) ;;
   esac
+  echo "$1" | grep -qE '^(.)(.)(.)\3\2\1$'
 }
 
 _generate_imei() {
-  local brand region pool tac serial check imei
-  brand=$(_resolve_brand)
-  region=$(_resolve_region)
-  pool=$(_tac_pool "${brand}" "${region}")
-  if [[ -z "${pool}" ]]; then
-    # Region had no TACs even after global merge — should not happen
-    # given _validate_database equivalent, but guard anyway.
-    _log "no TACs for brand=${brand} region=${region} — falling back to all/global"
-    pool=$(_tac_pool "all" "global")
-  fi
-  tac=$(_pick_tac "${pool}")
-  local attempt
-  for (( attempt=0; attempt<64; attempt++ )); do
-    serial=$(_random_serial)
+  local tac serial
+  tac=$(_tac_pool "$(norypt_cfg imei_brand)" "$(_resolve_region)" | norypt_pick) || return 1
+  while :; do
+    serial=$(printf '%06d' "$(norypt_rand 1000000)") || return 1
     _is_degenerate_serial "${serial}" || break
   done
-  check=$(luhn_digit "${tac}${serial}")
-  imei="${tac}${serial}${check}"
-  _log "selected brand=${brand} region=${region} tac=${tac}"
-  echo "${imei}"
+  echo "${tac}${serial}$(luhn_digit "${tac}${serial}")"
 }
 
 main() {
-  local new_imei
-  new_imei=$(_generate_imei)
+  local imei current attempt=0
+  if ! _wait_for_modem; then
+    norypt_log "imei: modem not reachable, nothing changed"
+    return 1
+  fi
+  [ "${BOOT}" = 1 ] && sleep "$(norypt_cfg settle_delay)"
 
-  if [[ -n "${NORYPT_TEST:-}" ]]; then
-    echo "${new_imei}"
-    return 0
+  imei=$(_generate_imei)
+  if [ "${#imei}" -ne 15 ]; then
+    norypt_log "imei: could not generate a value, nothing changed"
+    return 1
   fi
 
-  if ! _wait_for_modem; then return 1; fi
-
   _at '+QCFG="IMEI/LOCK",0' >/dev/null
-
-  local attempt=0 verified
-  while [[ "${attempt}" -lt "${AT_RETRIES}" ]]; do
-    _at "+EGMR=1,7,\"${new_imei}\"" >/dev/null
-    verified=$(_at '+CGSN' | grep -oE '[0-9]{15}' | head -1)
-    if [[ "${verified}" = "${new_imei}" ]]; then
-      _log "IMEI set to ${new_imei}"
-      echo "${new_imei}"
+  while [ "${attempt}" -lt 3 ]; do
+    _at "+EGMR=1,7,\"${imei}\"" >/dev/null
+    current=$(_at '+CGSN' | grep -oE '[0-9]{15}' | head -n 1)
+    if [ "${current}" = "${imei}" ]; then
+      norypt_log "imei: changed and verified"
+      echo "${imei}"
       return 0
     fi
     attempt=$(( attempt + 1 ))
     sleep 1
   done
-
-  _log "IMEI verification failed after ${AT_RETRIES} attempts"
+  norypt_log "imei: the modem did not accept the new value"
   return 1
 }
 
-main "$@"
+[ -n "${NORYPT_SOURCE_ONLY:-}" ] || main

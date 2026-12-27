@@ -32,6 +32,10 @@ On each boot, or when you ask it to, NORYPT can:
 - give the router's own built-in modem a new **IMEI**, only where that is lawful (see the [Legal Notice](#legal-notice))
 - clear the router's **volatile logs and DHCP leases**
 
+It also stops the router from keeping a record of who used it: the connected-device database,
+SMS messages, web server log and eSIM app log stay in **RAM only** and are gone after a restart,
+and the system log is off.
+
 It installs as a normal OpenWrt service with a local web panel, a command-line tool and an
 offline installer. Nothing runs in the cloud and it makes no outbound connections.
 
@@ -55,9 +59,8 @@ already do on Wi-Fi, applied to a travel router.
 11. [Project Structure](#project-structure)
 12. [Security Notes](#security-notes)
 13. [Uninstall](#uninstall)
-14. [Third-Party Software](#third-party-software)
-15. [Disclaimer and Trademarks](#disclaimer-and-trademarks)
-16. [License](#license)
+14. [Disclaimer and Trademarks](#disclaimer-and-trademarks)
+15. [License](#license)
 
 ---
 
@@ -104,15 +107,21 @@ closed.
 
 | Capability | Description |
 |---|---|
-| **Wi-Fi BSSID randomization** | Gives the router's 2.4 GHz and 5 GHz access points new unicast MAC addresses, using common chipset vendor prefixes (OUIs). Applied with `ip link` and saved to UCI. |
-| **WAN MAC randomization** | Sets a new MAC on the WAN port (`eth0`) before DHCP runs. A hotplug hook puts it back whenever `netifd` brings WAN up again. |
+| **Wi-Fi BSSID randomization** | Gives the router's 2.4 GHz and 5 GHz access points new unicast MAC addresses, using common chipset vendor prefixes (OUIs). Covers the main 2.4 and 5 GHz networks, not guest networks, and the address used to join other Wi-Fi networks. |
+| **WAN MAC randomization** | Sets a new MAC on the WAN port before DHCP runs. A hotplug hook corrects it if other firmware components reset it. |
 | **Modem IMEI change (opt-out)** | Builds a correctly formatted, Luhn-valid IMEI for the router's built-in modem. You can choose the device brand and region. **Only use it where it is lawful.** You can switch it off in the panel or the CLI. |
-| **Log clearing** | Clears the router's own volatile logs (`/var/log`, `/tmp/log`), DHCP leases and UCI temp files, then restarts the syslog service. |
-| **Runs at boot** | Runs at `START=19`, before `network` (`START=20`), so new identifiers are in place before the router connects to anything. |
-| **Local web panel** | `http://192.168.8.1/norypt/` shows status and lets you toggle features, randomize by hand and see recent events. LAN-only and CSRF-protected. |
+| **Log clearing** | Clears the router's own volatile logs (`/var/log`, `/tmp/log`), and DHCP leases, and restarts the syslog service to empty its memory buffer. |
+| **RAM-only history** | Connected devices, data use per SIM, SMS, and eSIM app files are kept in RAM. The web server log, crash dumps and DNS query log are off. Firmware upgrades no longer copy the device database along. |
+| **No system log** | The system log is off. It can be switched on for troubleshooting and is then in RAM only. |
+| **No reporting** | GL.iNet cloud access and the eSIM app are off, and the hostname is not sent to networks the router joins. |
+| **4G and 5G only** | Blocks the fallback to 3G, which protects less well against fake cell towers. Applied again after every cellular connection, which pauses data for about 20 seconds. |
+| **New identity** | One action replaces the Wi-Fi names, hostname, SSH host keys and web certificate, then restarts with new addresses. The Wi-Fi password stays. |
+| **Protection check** | `norypt check` and the panel test every protection on the running system. |
+| **Runs at boot** | New Wi-Fi and WAN MACs are set at `START=13`, before the Wi-Fi and network services. The IMEI is changed in the background once the modem is ready, followed by a cellular reconnect. The modem may register with its previous IMEI before that. |
+| **Local web panel** | `http://192.168.8.1/norypt/` shows status and lets you toggle features, randomize by hand and see recent events. Needs the router admin password. |
 | **CLI tool** | `norypt status / randomize / wipe-logs / config / service / version`. |
-| **Survives firmware upgrades** | Adds its files to `/etc/sysupgrade.conf` so a firmware upgrade keeps them. |
-| **Online and offline install** | One-command install over SSH, or a fully offline install with the bundled `.ipk` packages. |
+| **Survives firmware upgrades** | Adds its files and boot links to `/etc/sysupgrade.conf`. It needs no extra packages, so nothing is missing after an upgrade. |
+| **Online and offline install** | One-command install over SSH, or a fully offline install from a copy of this folder. |
 | **Web server auto-detection** | Works with `uhttpd` (vanilla OpenWrt) and `nginx + fcgiwrap` (GL.iNet firmware 4.x). |
 
 ---
@@ -161,21 +170,25 @@ Use this method when the router has internet access.
 
 The installer:
 
-1. Detects the firmware (GL.iNet or vanilla OpenWrt).
-2. Installs any missing dependencies with `opkg` (`uqmi`, `bash`, `coreutils-shuf`, plus
-   `fcgiwrap` on nginx firmware).
-3. Downloads the modules, databases, web panel, CGI, init script, hotplug hook and CLI from
-   this repository.
-4. Enables and starts the `norypt` service.
-5. Sets up the panel route (`uhttpd` redirect or `nginx` location block).
-6. Adds the NORYPT files to `/etc/sysupgrade.conf`.
+1. Downloads all files first. If any download fails, nothing is installed.
+2. Copies the modules, databases, web panel, CGI, init script, hotplug hook and CLI into place.
+   Your existing `/etc/config/norypt` is kept.
+3. Enables the `norypt` service and sets up the panel.
+4. Adds the NORYPT files to `/etc/sysupgrade.conf`.
+
+RAM-only storage starts right away. Identifiers do not change until the next boot, or until you
+run `norypt randomize`, so you can switch IMEI changes off first. To delete history that was stored
+earlier, run `norypt purge`.
+
+**Upgrading from 1.0:** run the installer again. The panel will then ask for the router admin
+password.
 
 ---
 
 ## Installation — Offline
 
-Use this method when the router has **no internet access**. Every dependency it needs ships in
-[`offline/deps/`](offline/deps), built for OpenWrt 23.05 / `aarch64_cortex-a53`.
+Use this method when the router has **no internet access**. NORYPT uses only tools that are part of
+the stock firmware, so no packages are needed.
 
 **1. Get the project onto your computer** (do this while you have internet):
 
@@ -210,45 +223,32 @@ sh /tmp/Puli-AX-GL-XE3000/offline/install-offline.sh
 `/tmp` is RAM, so the copied folder disappears on reboot. The installed files live in
 `/etc/norypt` and stay.
 
-**Bundled packages** (OpenWrt 23.05, `aarch64_cortex-a53`):
-
-| Package | Version | License |
-|---|---|---|
-| `bash` | 5.2.15-1 | GPL-3.0-or-later |
-| `coreutils` | 9.3-1 | GPL-3.0-or-later |
-| `coreutils-shuf` | 9.3-1 | GPL-3.0-or-later |
-| `libreadline8` | 8.2-1 | GPL-3.0-or-later |
-| `libncurses6` | 6.4-2 | MIT |
-| `libubox20230523` | 2023-05-23 | ISC |
-| `libblobmsg-json20230523` | 2023-05-23 | ISC |
-| `uqmi` | 2022-10-20 | GPL-2.0 |
-| `wwan` | 2019-04-29 | GPL-2.0 |
-
-> If your firmware is a different build, the bundled `.ipk` files may clash with what's
-> installed. Use the online method, or download matching packages from
-> <https://downloads.openwrt.org/releases/>.
-
 ### Build as an OpenWrt package (optional)
 
 ```sh
 git clone https://github.com/norypt-website/Puli-AX-GL-XE3000.git /path/to/openwrt/package/norypt-privacy
 cd /path/to/openwrt
 make package/norypt-privacy/compile V=s
-# then copy the resulting norypt-privacy_1.0.0-1_all.ipk to the router and:
-opkg install /tmp/norypt-privacy_1.0.0-1_all.ipk
+# then copy the resulting norypt-privacy_2.0.0-1_all.ipk to the router and:
+opkg install /tmp/norypt-privacy_2.0.0-1_all.ipk
 ```
+
+> OpenWrt starts a service as soon as its package is installed, so the enabled features, including
+> the IMEI change, run right away with this method.
 
 ---
 
 ## Web Panel
 
-Open `http://192.168.8.1/norypt/` from a device on the router's LAN.
+Open `http://192.168.8.1/norypt/` from a device on the router's LAN and log in with
+the router admin password.
 
-- **Current Identities**: BSSID 2.4 GHz, BSSID 5 GHz, WAN MAC, modem IMEI and cellular status.
-- **Feature Toggles**: switch each randomization, log clearing and run-on-boot on or off.
-- **IMEI Selection**: brand and region of the generated identifier.
-- **Manual Controls**: randomize one identifier or all of them, or clear logs.
-- **Recent Events**: the last 10 boot and manual randomization events.
+- **Status**: whether every protection is working, and the *New identity* button.
+- **Identity**: IMEI, Wi-Fi and WAN addresses, each with a button to change it.
+- **Protection**: the result of every check, and a button to delete old history from flash.
+- **At every boot** and **No history**: switches for each feature.
+- **IMEI options**: brand and region of the generated identifier.
+- **Since the last restart**: what ran, including any step that failed. Kept in RAM.
 
 ---
 
@@ -257,6 +257,9 @@ Open `http://192.168.8.1/norypt/` from a device on the router's LAN.
 ```
 norypt status                          Show identifiers, cellular status, config
 norypt randomize [imei|bssid|wan|all]  Randomize identifiers (default: all enabled)
+norypt new-identity                    New Wi-Fi name, keys and identifiers, then restart
+norypt check                           Test every protection
+norypt purge [sms]                     Delete old history (and SMS) left on flash
 norypt wipe-logs                       Clear the router's volatile logs
 norypt config show                     Show current UCI config
 norypt config set <key> <value>        Change a setting
@@ -285,12 +288,19 @@ Settings are stored in UCI at `/etc/config/norypt`:
 | `randomize_imei` | `1` | Change the modem IMEI on boot. **Set to `0` unless it is lawful where you are.** |
 | `randomize_bssid` | `1` | Randomize Wi-Fi BSSIDs on boot |
 | `randomize_wan` | `1` | Randomize WAN MAC on boot |
-| `wipe_logs` | `1` | Clear logs on boot |
-| `wipe_dhcp` | `1` | Clear DHCP leases on boot |
+| `wipe_logs` | `1` | Clear logs on boot and on "randomize all" |
+| `wipe_dhcp` | `1` | Clear DHCP leases whenever logs are cleared |
 | `on_boot` | `1` | Run automatically at boot |
-| `settle_delay` | `3` | Seconds to wait after the modem starts |
-| `cellular_timeout` | `60` | Seconds to wait for a cellular IP |
-| `log_history` | `10` | Number of events kept in the panel history |
+| `ram_only` | `1` | Keep device history in RAM. Switching it off takes effect at the next restart |
+| `ram_sms` | `1` | Keep SMS messages in RAM. **They are lost at every restart** |
+| `no_syslog` | `1` | Switch the system log off |
+| `hide_hostname` | `1` | Do not send a hostname to networks the router joins |
+| `block_cloud` | `1` | Keep GL.iNet cloud access and its remote terminal off |
+| `block_esim` | `1` | Keep the eSIM app off. Switch it off (`0`) to add or change eSIM profiles |
+| `block_3g` | `1` | Use 4G and 5G only. Switch it off where only 3G is available |
+| `settle_delay` | `3` | Seconds to wait after the modem starts (0–60) |
+| `cellular_timeout` | `60` | Seconds to wait for a cellular IP (0–600) |
+| `log_history` | `10` | Number of events shown in the panel (1–100) |
 | `imei_brand` | `all` | Brand used for the IMEI: `all`, `apple`, `samsung`, `xiaomi`, `motorola` |
 | `imei_region` | `auto` | Region: `auto` (from the SIM), `na`, `eu`, `asia`, `latam`, `global` |
 | `imei_default_region` | `eu` | Region to use when `auto` can't work it out |
@@ -299,21 +309,27 @@ Settings are stored in UCI at `/etc/config/norypt`:
 
 ## How It Works
 
-1. **BSSID**: picks a vendor prefix from `oui-wifi.db` (48 entries) and adds 3 random bytes,
-   with the multicast and locally-administered bits cleared. It is applied with `ip link`,
-   saved to UCI, and the Wi-Fi is restarted so `hostapd` uses the new address.
-2. **WAN MAC**: the same method with `oui-wan.db` (45 entries), applied to `eth0` and saved to
-   `network.wan.macaddr`. The `99-norypt-wan` hotplug hook applies it again on every `ifup wan`.
+1. **BSSID**: picks a vendor prefix from `oui-wifi.db` (47 entries) and adds 3 random bytes,
+   with the multicast and locally-administered bits cleared. It is saved to UCI, and the Wi-Fi is
+   restarted if it is already running.
+2. **WAN MAC**: the same method with `oui-wan.db` (45 entries), saved to `network.wan.macaddr`
+   and to the port's own `device` section if there is one.
 3. **IMEI** (only if enabled): picks a type-allocation code (TAC) from `tac.db` (92 entries,
    filtered by your brand and region settings), adds a random 6-digit serial and calculates the
    Luhn check digit. It writes the IMEI to the router's own modem with standard AT commands,
    then reads it back to check it. A generated number could match one already in use, which is
-   one more reason to use this only where it is lawful.
-4. **Log clearing**: deletes files in `/var/log` and `/tmp/log`, the DHCP leases and the
-   `/tmp/.uci` deltas, then restarts the log service to empty the in-memory buffer.
-5. **Boot order**: the procd init script runs at `START=19`, before `network`.
+   one more reason to use this only where it is lawful. The original IMEI is not saved: write it
+   down first (it is usually on the device label).
+4. **Log clearing**: empties the files in `/var/log` and `/tmp/log`, removes the DHCP leases and
+   restarts the log service to empty the in-memory buffer.
+5. **Independent steps**: if one step fails, for example because the modem does not answer, the
+   others still run and the failure is shown in the history.
 
-All randomness comes from the kernel (`/proc/sys/kernel/random/uuid`). Everything runs on the
+6. **RAM-only storage**: `START=09` mounts RAM over the folders that hold history, before any
+   service writes to them. Files that were on flash before stay there, covered, until you run
+   `norypt purge`.
+
+All randomness comes from the kernel (`/dev/urandom`). Everything runs on the
 router; nothing is sent anywhere.
 
 ---
@@ -326,15 +342,14 @@ Puli-AX-GL-XE3000/
 │   ├── modules/        # boot orchestrator and one script per feature
 │   ├── db/             # OUI and TAC prefix databases
 │   ├── bin/norypt      # CLI (/usr/bin/norypt)
-│   ├── cgi-bin/        # web panel backend (CSRF-protected)
+│   ├── cgi-bin/        # web panel backend (login and token checks)
 │   ├── www/            # web panel frontend
-│   ├── init.d/norypt   # procd service (START=19)
+│   ├── init.d/         # RAM storage (START=09) and identifiers (START=13)
 │   ├── hotplug.d/      # WAN MAC hook
-│   ├── uci-defaults/   # first-boot / sysupgrade hook
 │   └── config/norypt   # default UCI config
 ├── offline/
-│   ├── install-offline.sh
-│   └── deps/           # bundled .ipk dependencies + notices
+│   └── install-offline.sh
+├── tests/              # test suite, runs in an OpenWrt container
 ├── logo/
 ├── install.sh          # online installer
 ├── uninstall.sh
@@ -346,10 +361,18 @@ Puli-AX-GL-XE3000/
 
 ## Security Notes
 
-- The panel is **LAN-only** and is not exposed on WAN or cellular.
-- Every write action needs a per-session CSRF token (`X-Norypt-Token` header), which is
-  checked on the server.
-- Config changes go through a server-side allowlist of UCI keys.
+- Every panel action needs a login with the router admin password. Sessions end after 30 minutes
+  without use, and repeated wrong passwords are blocked for a minute.
+- Requests also need a per-session token that other websites cannot read or send.
+- The panel is not opened to WAN or cellular; that is up to the router's firewall, so keep it on.
+- `http://` sends the password unencrypted over your LAN. Use `https://` if your firmware offers it.
+- Settings are checked against a server-side list of allowed keys and values.
+- Identifiers are never written to the system log.
+
+**What it cannot hide:** the SIM itself (its IMSI identifies the subscriber whatever the IMEI is),
+your location and habits, and your internet traffic, for which you need a VPN or Tor. The current
+Wi-Fi and WAN addresses, saved Wi-Fi networks and your settings are stored on flash. Flash memory
+can keep traces of deleted files.
 - It makes **no outbound connections** at runtime.
 - Found a security issue? Please open a GitHub issue without technical details, and we will
   arrange a private channel.
@@ -371,17 +394,8 @@ sh /tmp/Puli-AX-GL-XE3000/uninstall.sh
 ```
 
 The uninstaller stops the service and removes all NORYPT files, the web server config and the
-sysupgrade entries. Identifiers that were already changed keep their current values until the
-next reboot, or until you reset them in the GL.iNet UI (Wi-Fi and WAN MAC).
-
----
-
-## Third-Party Software
-
-The `.ipk` files in [`offline/deps/`](offline/deps) are unmodified binary packages from the
-OpenWrt project, redistributed under their own licenses (listed above). The source code for
-each one is available from OpenWrt. See
-[`offline/deps/THIRD_PARTY_NOTICES.md`](offline/deps/THIRD_PARTY_NOTICES.md).
+sysupgrade entries. The last Wi-Fi and WAN MAC addresses stay in the router config until you
+reset them in the GL.iNet UI, and the modem keeps its current IMEI.
 
 ---
 
@@ -400,7 +414,6 @@ describe compatibility.
 
 ## License
 
-[MIT](LICENSE). Bundled third-party packages keep their own licenses (see
-[Third-Party Software](#third-party-software)).
+[MIT](LICENSE)
 
 Issues and pull requests are welcome; please keep them within the [Acceptable Use](#acceptable-use) policy.

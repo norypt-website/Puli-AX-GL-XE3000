@@ -1,15 +1,25 @@
 config norypt 'settings'
 	option enabled              '1'
+	option on_boot              '1'
+	# New identifiers at every boot
 	option randomize_imei       '1'
 	option randomize_bssid      '1'
 	option randomize_wan        '1'
+	# Keep no history
+	option ram_only             '1'
+	option ram_sms              '1'
+	option no_syslog            '1'
 	option wipe_logs            '1'
 	option wipe_dhcp            '1'
-	option on_boot              '1'
-	option settle_delay         '3'
-	option cellular_timeout     '60'
-	option log_history          '10'
-	# IMEI brand and region selection (new)
+	# Do not report this device
+	option hide_hostname        '1'
+	option block_cloud          '1'
+	option block_esim           '1'
+	option block_3g             '1'
+	# Generated IMEI
 	option imei_brand           'all'
 	option imei_region          'auto'
 	option imei_default_region  'eu'
+	option settle_delay         '3'
+	option cellular_timeout     '60'
+	option log_history          '10'

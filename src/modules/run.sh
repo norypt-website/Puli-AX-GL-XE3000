@@ -1,37 +1,90 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+# run.sh — the one entry point for every change (init script, CLI and panel).
+#
+#   run.sh --boot                    before network starts: wipe, BSSID, WAN MAC
+#   run.sh --late                    background, after boot: modem IMEI, 3G block
+#   run.sh [all|imei|bssid|wan|wipe] on demand
+#
+# Each step runs on its own: one that fails is recorded and the rest still run.
+# Exit codes: 0 ok, 1 a step failed, 2 usage, 3 switched off, 75 already running
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "${HERE}/common.sh"
 
-MODULES_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONFIG=norypt
+MODE="${1:-all}"
+case "${MODE}" in
+  --boot|--late|all|imei|bssid|wan|wipe) ;;
+  *) echo "Unknown target: ${MODE}" >&2; exit 2 ;;
+esac
 
-# --boot: called from init.d at boot; reconnects cellular + settle delay
-# (no flag): called on-demand (panel, CLI) — skip cellular to avoid 60s hang
-BOOT_MODE=0
-[[ "${1:-}" = "--boot" ]] && BOOT_MODE=1
+case "${MODE}" in
+  --boot|--late|all)
+    if [ "$(norypt_cfg enabled)" != 1 ]; then
+      echo "NORYPT is switched off (enabled=0)" >&2
+      exit 3
+    fi ;;
+  *) ;;
+esac
 
-# Default "0" — config file ships with all features on; absent config = safe off
-_cfg() { uci -q get "${CONFIG}.settings.$1" 2>/dev/null || echo "0"; }
+exec 9>"${NORYPT_LOCK}" || exit 1
+tries=3
+until flock -n 9; do
+  tries=$(( tries - 1 ))
+  if [ "${tries}" -le 0 ]; then echo "Another NORYPT run is in progress" >&2; exit 75; fi
+  sleep 1
+done
 
-# Respect enabled gate whether called from init.d or CLI
-_enabled=$(_cfg enabled)
-if [[ "${_enabled}" != "1" ]]; then exit 0; fi
+ran="" failed=""
+# step <name> <script> [args] — children do not inherit the lock
+step() {
+  local name="$1" script="$2"
+  shift 2
+  if sh "${HERE}/${script}" "$@" 9>&-; then
+    ran="${ran} ${name}"
+  else
+    failed="${failed} ${name}"
+    return 1
+  fi
+}
+on() { [ "$(norypt_cfg "$1")" = 1 ]; }
 
-# shellcheck source=/dev/null
-source "${MODULES_DIR}/detect_fw.sh"
-export IF_WAN IF_WIFI_2G IF_WIFI_5G IF_WWAN IF_CDC MODEM_PORT
+wipe_enabled() {
+  if on wipe_logs; then step logs log-wipe.sh logs; fi
+  if on wipe_dhcp; then step dhcp log-wipe.sh dhcp; fi
+}
 
-_cfg_wipe_logs=$(_cfg wipe_logs)
-if [[ "${_cfg_wipe_logs}" = "1" ]]; then bash "${MODULES_DIR}/log-wipe.sh"; fi
-_cfg_randomize_imei=$(_cfg randomize_imei)
-if [[ "${_cfg_randomize_imei}" = "1" ]]; then bash "${MODULES_DIR}/imei-random.sh"; fi
-_cfg_randomize_bssid=$(_cfg randomize_bssid)
-if [[ "${_cfg_randomize_bssid}" = "1" ]]; then bash "${MODULES_DIR}/mac-random.sh"; fi
-_cfg_randomize_wan=$(_cfg randomize_wan)
-if [[ "${_cfg_randomize_wan}" = "1" ]]; then bash "${MODULES_DIR}/wan-mac.sh" --boot; fi
+case "${MODE}" in
+  --boot)
+    wipe_enabled
+    if on randomize_bssid; then step bssid mac-random.sh --boot; fi
+    if on randomize_wan; then step wan wan-mac.sh --boot; fi
+    ;;
+  --late)
+    reconnect=0
+    if on randomize_imei && step imei imei-random.sh --boot >/dev/null; then reconnect=1; fi
+    if [ "${reconnect}" = 1 ]; then step cellular cellular.sh; fi
+    # After the reconnect, which resets it on GL.iNet firmware
+    if on block_3g; then step 4g5g privacy.sh modem; fi
+    ;;
+  all)
+    if on randomize_imei; then step imei imei-random.sh; fi
+    if on randomize_bssid; then step bssid mac-random.sh; fi
+    if on randomize_wan; then step wan wan-mac.sh; fi
+    # Last, so log lines about the previous identifiers go too
+    wipe_enabled
+    ;;
+  imei)  step imei imei-random.sh ;;
+  bssid) step bssid mac-random.sh ;;
+  wan)   step wan wan-mac.sh ;;
+  wipe)
+    step logs log-wipe.sh logs
+    if on wipe_dhcp; then step dhcp log-wipe.sh dhcp; fi
+    ;;
+  *) ;;
+esac
 
-if [[ "${BOOT_MODE}" -eq 1 ]]; then
-  SETTLE_DELAY=$(_cfg settle_delay)
-  if [[ -z "${SETTLE_DELAY}" ]]; then SETTLE_DELAY=3; fi
-  sleep "${SETTLE_DELAY}"
-  bash "${MODULES_DIR}/cellular.sh"
+label="manual"
+case "${MODE}" in --*) label="boot" ;; *) ;; esac
+if [ -n "${ran}${failed}" ]; then
+  norypt_history "${label}${ran:+ ok:${ran}}${failed:+ FAILED:${failed}}"
 fi
+[ -z "${failed}" ]
